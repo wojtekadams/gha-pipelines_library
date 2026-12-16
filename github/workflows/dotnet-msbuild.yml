@@ -1,0 +1,81 @@
+name: .NET MSBuild pipeline
+
+on:
+  workflow_call:
+    inputs:
+      solution:
+        type: string
+        required: true
+      configuration:
+        type: string
+        default: Release
+      runner:
+        type: string
+        default: windows-2025-vs2026
+      sonar:
+        description: Run SonarQube analysis (runner must reach the server)
+        type: boolean
+        default: false
+    secrets:
+      SONAR_TOKEN:
+        required: false
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    permissions:
+      contents: read
+    env:
+      SOLUTION: ${{ inputs.solution }}
+      CONFIGURATION: ${{ inputs.configuration }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # Checks out the caller repo, not this one
+      - uses: actions/checkout@v6
+        with:
+          # Full history is needed by SonarQube
+          fetch-depth: 0
+      - uses: microsoft/setup-msbuild@v3
+      - uses: nuget/setup-nuget@v3
+
+      - name: Restore
+        run: nuget restore "$env:SOLUTION"
+
+      - name: Sonar begin
+        # Community Build analyzes a single branch only
+        if: inputs.sonar && github.ref_name == github.event.repository.default_branch
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+          PROJECT_KEY: ${{ github.event.repository.name }}
+        run: |
+          dotnet tool update dotnet-sonarscanner --tool-path .sonar-tool
+          & .\.sonar-tool\dotnet-sonarscanner begin /k:"$env:PROJECT_KEY" /d:sonar.host.url="$env:SONAR_HOST_URL" /d:sonar.token="$env:SONAR_TOKEN"
+
+      - name: Build
+        run: msbuild "$env:SOLUTION" /m /t:Rebuild /p:Configuration="$env:CONFIGURATION"
+
+      # A failing test fails the build
+      - name: Test
+        run: |
+          # vstest is not on PATH, locate it with vswhere
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vstest = & $vswhere -latest -products * -find "**\vstest.console.exe" | Select-Object -First 1
+          $dlls = Get-ChildItem -Recurse -Filter *Tests.dll |
+            Where-Object FullName -like "*\bin\$env:CONFIGURATION\*"
+          if (-not $dlls) { Write-Host "No tests found"; exit 0 }
+          if (-not $vstest) { throw "vstest.console.exe not found" }
+          & $vstest $dlls.FullName
+
+      - name: Sonar end
+        if: inputs.sonar && github.ref_name == github.event.repository.default_branch
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: '& .\.sonar-tool\dotnet-sonarscanner end /d:sonar.token="$env:SONAR_TOKEN"'
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dotnet-build
+          path: "**/bin/${{ inputs.configuration }}/**"
