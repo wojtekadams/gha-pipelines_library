@@ -9,6 +9,10 @@ on:
       maven-version:
         type: string
         default: "3.9.11"
+      sonar:
+        description: Run SonarQube analysis (runner must reach the server)
+        type: boolean
+        default: false
       runner:
         type: string
         default: ubuntu-latest
